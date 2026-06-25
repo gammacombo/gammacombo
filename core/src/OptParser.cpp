@@ -960,7 +960,7 @@ void OptParser::parseArguments(int argc, char* argv[]) {
       "the second one to the second and so on. "
       "If given a single time, it is applied to all combinations, eg, \"--fix-from-parfile 'g,r_dk'\"\n"
       "To fix just the parameters in the second combination use, eg, "
-      "\"--fix-from-parfile none --fix-from-parfile 'g=1.7,r_dk=0.09'\"\n",
+      "\"--fix-from-parfile none --fix-from-parfile 'g,r_dk'\"\n",
       false, "string");
   TCLAP::MultiArg<std::string> physrangeArg(
       "", "prange",
