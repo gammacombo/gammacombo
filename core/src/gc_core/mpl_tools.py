@@ -12,6 +12,11 @@ from scipy.interpolate import interp1d
 from scipy.stats import chi2
 from tabulate import tabulate
 
+# Negative Delta chi2 values down to -NEGATIVE_DCHI2_TOL are considered numerical noise around the minimum (finite
+# precision of the minimum FCN and of the float scan histogram) and clipped to zero in 2D plots, rather than being
+# treated as points where the scan failed to converge
+NEGATIVE_DCHI2_TOL = 1e-3
+
 
 def load_interval(fname):
     if not os.path.exists(fname):
@@ -781,6 +786,8 @@ def plot2d(
 
     # do the fills first
     for i, (x, y, z) in enumerate(scanpoints):
+        # clip numerical noise around the minimum, otherwise it would punch a hole at the best-fit point
+        z[(z < 0) & (z >= -NEGATIVE_DCHI2_TOL)] = 0.0
         # workaround to avoid that contours are drawn for points where the scanner failed to converge
         if np.any(z < 0):
             print(
