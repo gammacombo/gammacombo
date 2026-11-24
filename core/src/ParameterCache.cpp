@@ -36,7 +36,9 @@ ParameterCache::ParameterCache(const OptParser* arg) {
 
 void ParameterCache::printFitResultToOutStream(std::ofstream& out, const RooSlimFitResult* slimFitRes) const {
 
-  out << "### FCN: " << slimFitRes->minNll() << ", EDM: " << slimFitRes->edm() << std::endl;
+  // Print the FCN at full precision: the plotting scripts subtract it from the scanned chi2 values to
+  // compute Delta chi2, and the default 6 significant digits introduce errors O(1e-5) that can make Delta chi2 < 0.
+  out << std::format("### FCN: {}, EDM: {}", slimFitRes->minNll(), slimFitRes->edm()) << std::endl;
   out << "### COV quality: " << slimFitRes->covQual() << ", status: " << slimFitRes->status()
       << ", confirmed: " << (slimFitRes->isConfirmed() ? "yes" : "no") << std::endl;
   RooArgList argList = slimFitRes->floatParsFinal();
