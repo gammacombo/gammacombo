@@ -7,6 +7,10 @@ dependencies:
   - numpy
   - scipy
   - matplotlib
+  - pandas
+  - tabulate
+  - uncertainties
+  - jinja2
   - root>=6.38
   - cmake>=3.30
   - boost
