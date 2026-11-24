@@ -26,6 +26,7 @@ and this project adheres to
   (`gc_core.pyfitres`), and `gc_core.utils.load_gc_core_lib()`.
 * Python (`gc_core.mpl_tools`): `read_external_scan`, option `labelpad` of
   `plot2d`, and extra lines and markers in the legends.
+* Python (`gc_core.mpl_tools`): `text_logo` (generic multi-line logo).
 
 ### Changed
 * ROOT 6.38 and Python 3.10 or newer are required. Freetype is no longer needed.
@@ -36,6 +37,11 @@ and this project adheres to
 * Setting constant a parameter that is not in the workspace is a warning (was an
   error).
 * `Utils::makeTheoryVar` removes repeated spaces from the formula.
+* Python: `lhcb_logo` is built on `text_logo`; `pos` is now the top-left corner of the logo (was the baseline of
+  "LHCb"), and the font follows `text.usetex`.
+* Python: `corr_plot` draws vector cells (no rasterised EPS), scales fonts and annotations to the cells, leaves NaN
+  cells empty, and takes an optional `scale`.
+* Python: `df_corr_to_latex` writes a siunitx `tabular` directly and no longer returns the dataframe.
 * Removed stateless classes `ColorBuilder`, `FitResultDump` and `TGraphTools`
 * Moved `float` -> `double` for all variables except for the ones stored in
   `TTree`s and the ones that are `float` in ROOT (`Minuit` internally uses
@@ -61,3 +67,4 @@ and this project adheres to
   before them.
 * Python: numerical noise around the minimum no longer makes a hole in the 2D contours at the best-fit point. The FCN
   is written at full precision to the parameter files.
+* Python: `read_minimum` reads fit results with parameters held constant.
