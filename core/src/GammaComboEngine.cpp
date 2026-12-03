@@ -43,12 +43,14 @@
 #include <TString.h>
 #include <TTree.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string.h>
@@ -107,6 +109,14 @@ GammaComboEngine::GammaComboEngine(TString name, int argc, char* argv[], bool _r
 GammaComboEngine::~GammaComboEngine() {
   delete m_fnamebuilder;
   delete m_batchscriptwriter;
+}
+
+///
+/// Set the command line that the batch jobs rerun, if it differs from the one passed to the constructor.
+///
+void GammaComboEngine::setBatchArgs(int argc, char* argv[]) {
+  delete m_batchscriptwriter;
+  m_batchscriptwriter = new BatchScriptWriter(argc, argv);
 }
 
 ///
@@ -344,6 +354,17 @@ Combiner* GammaComboEngine::getCombiner(int id) {
 }
 
 ///
+/// Get the IDs of all the combiners defined.
+///
+std::vector<int> GammaComboEngine::getCombinersIds() const {
+  std::vector<int> ids;
+  for (int id = 0; id < cmb.size(); ++id) {
+    if (combinerExists(id)) ids.push_back(id);
+  }
+  return ids;
+}
+
+///
 /// Get a PDF.
 /// \param id - PDF ID, set when adding the PDF using addPdf()
 ///
@@ -354,6 +375,15 @@ PDF_Abs* GammaComboEngine::getPdf(int id) {
     std::exit(1);
   }
   return pdf[id];
+}
+
+///
+/// Get all the PDFs added.
+///
+std::vector<PDF_Abs*> GammaComboEngine::getPdfs() {
+  std::vector<PDF_Abs*> rt;
+  std::ranges::copy_if(pdf, std::back_inserter(rt), [](PDF_Abs* p) { return p; });
+  return rt;
 }
 
 PDF_Abs* GammaComboEngine::operator[](int idx) { return getPdf(idx); }
@@ -1689,13 +1719,35 @@ void GammaComboEngine::make2dProbPlot(MethodProbScan* scanner, int cId) {
 }
 
 ///
-/// Helper function for scan(). Fixes parameters, if requested
-/// (only possible before combining).
+/// Fix parameters according to command-line arguments (only possible before combining).
 ///
 void GammaComboEngine::fixParameters(Combiner* c, int cId) {
-  if (cId < arg->fixParameters.size()) {
-    for (int j = 0; j < arg->fixParameters[cId].size(); j++) {
-      c->fixParameter(arg->fixParameters[cId][j].name, arg->fixParameters[cId][j].value);
+  auto error = [](std::string msg) { return Utils::errBase("GammaComboEngine::fixParameters ERROR ", msg); };
+  // Parameters relying on --fix
+  if (!arg->fixParameters.empty()) {
+    const auto nargs = arg->fixParameters.size();
+    if (cId < nargs || nargs == 1) {
+      const int index = (cId < nargs) ? cId : 0;
+      for (const auto fixedParam : arg->fixParameters[index]) c->fixParameter(fixedParam.name, fixedParam.value);
+    }
+  }
+  // Parameters relying on --fix-from-parfile
+  if (!arg->fixParametersFromParfile.empty()) {
+    const auto nargs = arg->fixParametersFromParfile.size();
+    if (cId < nargs || nargs == 1) {
+      const auto fileNames = arg->loadFixParamsFile.empty() ? arg->loadParamsFile : arg->loadFixParamsFile;
+      const auto nParfiles = fileNames.size();
+      const TString parfile = (nargs == 1 && nParfiles == 1) ? fileNames.front() : getStartParFileName(cId);
+      const int index = (cId < nargs) ? cId : 0;
+      auto pCache = std::make_unique<ParameterCache>(arg);
+      pCache->loadPoints(parfile);
+      for (const auto fixedParam : arg->fixParametersFromParfile[index]) {
+        try {
+          c->fixParameter(fixedParam, pCache->startingValues[0].at(TString(fixedParam)));
+        } catch (const std::out_of_range& ex) {
+          error(std::format("Could not find parameter \"{}\" in start file \"{}\"", fixedParam, parfile.Data()));
+        }
+      }
     }
   }
 }
