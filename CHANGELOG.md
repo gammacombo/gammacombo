@@ -57,5 +57,7 @@ and this project adheres to
   different numbers of bins in x and y.
 * Python: `corr_plot` failed with pandas >= 3.0, where `DataFrame.values` can be
   read-only. It no longer modifies the input data frame.
+* Python: the curves and contours of the scans reach the limits of the scan range, instead of stopping half a bin
+  before them.
 * Python: numerical noise around the minimum no longer makes a hole in the 2D contours at the best-fit point. The FCN
   is written at full precision to the parameter files.
