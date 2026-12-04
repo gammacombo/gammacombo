@@ -77,11 +77,37 @@ def print_interval(fname, nsigma=1, floatfmt=[]):
     )
 
 
-def read1dscan(h, bf, minnll):
+def read1dscan(
+    h: r.TH1, bf: list[float], minnll: float
+) -> tuple[np.ndarray, np.ndarray, None, list[float]]:
+    """
+    Convert a 1D GammaCombo chi2 scan histogram into a p-value curve
+
+    Parameters
+    ----------
+    h
+        Histogram of the minimum chi2 (hChi2min) at each scan point, evaluated at the bin centres
+    bf
+        Best-fit value of the scanned parameter (one entry)
+    minnll
+        Global minimum chi2, subtracted to obtain the Delta chi2
+
+    Returns
+    -------
+    x, y, None, bf
+        Where x are the scan points and y the corresponding p-values. The scan points are the bin
+        centres, extended to the limits of the scan range (see `_extend_grid_to_edges`), with the best-fit point
+        inserted at p = 1
+    """
     assert len(bf) == 1
 
     x = np.array([h.GetBinCenter(b) for b in range(1, h.GetNbinsX() + 1)])
     y = np.array([h.GetBinContent(b) for b in range(1, h.GetNbinsX() + 1)])
+
+    # extend the scan points (at the bin centres) to the limits of the scan range
+    x, y = _extend_grid_to_edges(
+        x, y, h.GetXaxis().GetXmin(), h.GetXaxis().GetXmax(), 0, minnll
+    )
 
     # get chi2 as DeltaChi2
     y -= minnll
@@ -97,7 +123,28 @@ def read1dscan(h, bf, minnll):
     return x, y, None, bf
 
 
-def read2dscan(h, bf, minnll):
+def read2dscan(
+    h: r.TH2, bf: list[float], minnll: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[float]]:
+    """
+    Convert a 2D GammaCombo chi2 scan histogram into a Delta chi2 grid
+
+    Parameters
+    ----------
+    h
+        Histogram of the minimum chi2 (hChi2min) at each scan point, evaluated at the bin centres
+    bf
+        Best-fit values of the two scanned parameters
+    minnll
+        Global minimum chi2, subtracted to obtain the Delta chi2
+
+    Returns
+    -------
+    x, y, z, bf
+        Where x and y are the meshgrid of the scan points and z the Delta chi2 on that grid, with
+        shape (n_y, n_x). The grid of bin centres is extended along both axes to the limits of the scan range (see
+        `_extend_grid_to_edges`), so that contours reach the boundaries of the scanned region
+    """
     assert len(bf) == 2
 
     xcenters = np.array(
@@ -118,9 +165,19 @@ def read2dscan(h, bf, minnll):
     )
 
     # convert to right format
+    z = entries.reshape((h.GetNbinsX(), h.GetNbinsY())).T
+
+    # The scan points sit at the bin centres, i.e. half a bin inside the scan range: extend the grid to the edges of
+    # the histogram, so that the contours reach the limits of the scan range (e.g. physical boundaries like x12 = 0)
+    xcenters, z = _extend_grid_to_edges(
+        xcenters, z, h.GetXaxis().GetXmin(), h.GetXaxis().GetXmax(), 1, minnll
+    )
+    ycenters, z = _extend_grid_to_edges(
+        ycenters, z, h.GetYaxis().GetXmin(), h.GetYaxis().GetXmax(), 0, minnll
+    )
+
     x, y = np.meshgrid(xcenters, ycenters)
-    z = entries.reshape((h.GetNbinsX(), h.GetNbinsY()))
-    z = z.T - minnll
+    z = z - minnll
 
     return x, y, z, bf
 
@@ -132,7 +189,7 @@ def read2dpar(scanfile, par):
     Returns
     -------
     numpy array in the layout of the `z` of `read2dscan` (NaN where no fit result), or None if the scanner file has
-    no `hPar_<par>`
+    no `hPar_<par>`. The grid is extended to the scan-range limits as in `read2dscan`, repeating the outermost values
     """
     tf = r.TFile.Open(scanfile)
     h = tf.Get("hPar_" + par)
@@ -144,6 +201,31 @@ def read2dpar(scanfile, par):
             [h.GetBinContent(i, j) for i in range(1, h.GetNbinsX() + 1)]
             for j in range(1, h.GetNbinsY() + 1)
         ]
+    )
+    xcenters = np.array(
+        [h.GetXaxis().GetBinCenter(b) for b in range(1, h.GetNbinsX() + 1)]
+    )
+    ycenters = np.array(
+        [h.GetYaxis().GetBinCenter(b) for b in range(1, h.GetNbinsY() + 1)]
+    )
+    # zfail=-inf: never extrapolate, repeat the outermost value (keeps e.g. the sign of a profiled r)
+    _, vals = _extend_grid_to_edges(
+        xcenters,
+        vals,
+        h.GetXaxis().GetXmin(),
+        h.GetXaxis().GetXmax(),
+        1,
+        -np.inf,
+        zfail=-np.inf,
+    )
+    _, vals = _extend_grid_to_edges(
+        ycenters,
+        vals,
+        h.GetYaxis().GetXmin(),
+        h.GetYaxis().GetXmax(),
+        0,
+        -np.inf,
+        zfail=-np.inf,
     )
     tf.Close()
     return vals
@@ -206,6 +288,72 @@ def mask_negative_r(x, z, rprof, r0=None):
     else:
         z[neg] = np.interp(x[neg], *r0, left=1e9, right=1e9)
     return z
+
+
+def _extend_grid_to_edges(
+    centers: np.ndarray,
+    z: np.ndarray,
+    lo: float,
+    hi: float,
+    axis: int,
+    zmin: float,
+    zfail: float = 1e5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Add grid points at the scan-range limits `lo` and `hi` along `axis` of `z`, if the outermost points lie half a bin
+    inside them (as is the case for scans evaluated at bin centres)
+
+    The values at the new points are linearly extrapolated from the two outermost points. The nearest value is used
+    instead where either of them did not converge (z >= zfail or non finite) or where the grid has a single point,
+    and extrapolated values are not allowed to fall below the global minimum `zmin`. Each limit is extended
+    independently: a limit that does not lie half a bin outside the outermost point is left untouched.
+
+    Parameters
+    ----------
+    centers
+        1D array of the (increasing, equally spaced) scan points along `axis`
+    z
+        Chi2 values at the scan points, with `len(centers)` entries along `axis`
+    lo, hi
+        Lower and upper limits of the scan range along `axis`
+    axis
+        Axis of `z` that corresponds to `centers`
+    zmin
+        Lower bound for the extrapolated values (the global chi2 minimum)
+    zfail
+        Values at or above this threshold flag scan points that did not converge
+
+    Returns
+    -------
+    centers, z
+        The inputs, with up to one extra point prepended and/or appended along `axis`
+    """
+    if len(centers) == 0:
+        return centers, z
+    half_bin = (hi - lo) / (2 * len(centers))
+    tol = 1e-6 * half_bin
+
+    def edge_values(i0: int, i1: int) -> np.ndarray:
+        """Values at the new edge point, extrapolated from the outermost point `i0` and its neighbour `i1`"""
+        z0 = np.take(z, i0, axis=axis)
+        if len(centers) < 2:
+            return z0
+        z1 = np.take(z, i1, axis=axis)
+        zext = np.maximum(z0 + 0.5 * (z0 - z1), zmin)
+        valid = np.isfinite(z0) & np.isfinite(z1) & (z0 < zfail) & (z1 < zfail)
+        return np.where(valid, zext, z0)
+
+    if abs(centers[0] - lo - half_bin) < tol:
+        centers = np.insert(centers, 0, lo)
+        z = np.concatenate([np.expand_dims(edge_values(0, 1), axis), z], axis=axis)
+    if abs(hi - centers[-1] - half_bin) < tol:
+        n = z.shape[axis]
+        centers = np.append(centers, hi)
+        z = np.concatenate(
+            [z, np.expand_dims(edge_values(n - 1, n - 2), axis)], axis=axis
+        )
+
+    return centers, z
 
 
 def eval1DPoint(res, x):
@@ -298,23 +446,28 @@ def read_gc_plugin_scan(scanfile, bf):
     return np.insert(x, index, bf[0]), np.insert(y, index, 1.0)
 
 
-def read_external_scan(rootfile, scanvar1=None, scanvar2=None):
+def read_external_scan(
+    rootfile: str, scanvar1: str | None = None, scanvar2: str | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, list[float] | None]:
     """
     Read an external scan from a ROOT file containing hCL histogram
 
     Parameters
     ----------
-    rootfile : str
+    rootfile
         Path to the ROOT file
-    scanvar1 : str, optional
+    scanvar1
         Name of x-axis variable (for axis labels)
-    scanvar2 : str, optional
+    scanvar2
         Name of y-axis variable (for axis labels)
 
     Returns
     -------
-    tuple
-        (x, y, z, bf) where bf is [bfx] for 1D or [bfx, bfy] for 2D
+    x, y, z, bf
+        Where bf is [bfx] for 1D or [bfx, bfy] for 2D (None if not found in the file). For 1D scans x are
+        the scan points, y the p-values and z is None; for 2D scans x and y are the meshgrid of the scan points and z
+        the chi2 (2 degrees of freedom) equivalent to the p-values. In both cases the bin centres are extended to the
+        limits of the scan range (see `_extend_grid_to_edges`), extrapolating in chi2 rather than p-value space
     """
     if not os.path.exists(rootfile):
         raise FileNotFoundError(f"Cannot find external scan file {rootfile}")
@@ -374,18 +527,39 @@ def read_external_scan(rootfile, scanvar1=None, scanvar2=None):
             ]
         )
 
-        # Convert to meshgrid format
-        x, y = np.meshgrid(xcenters, ycenters)
         z = entries.reshape((hCL.GetNbinsX(), hCL.GetNbinsY())).T
 
         # Convert p-value to chi2 for contour plotting
         z = chi2.isf(z, 2)  # inverse survival function
+
+        # extend the scan points (at the bin centres) to the limits of the scan range
+        xaxis, yaxis = hCL.GetXaxis(), hCL.GetYaxis()
+        xcenters, z = _extend_grid_to_edges(
+            xcenters, z, xaxis.GetXmin(), xaxis.GetXmax(), 1, 0.0
+        )
+        ycenters, z = _extend_grid_to_edges(
+            ycenters, z, yaxis.GetXmin(), yaxis.GetXmax(), 0, 0.0
+        )
+
+        # Convert to meshgrid format
+        x, y = np.meshgrid(xcenters, ycenters)
 
     elif hCL.InheritsFrom("TH1"):
         # 1D case
         x = np.array([hCL.GetBinCenter(b) for b in range(1, hCL.GetNbinsX() + 1)])
         y = np.array([hCL.GetBinContent(b) for b in range(1, hCL.GetNbinsX() + 1)])
         z = None
+
+        # extend the scan points (at the bin centres) to the limits of the scan range, extrapolating in chi2 space
+        x, y = _extend_grid_to_edges(
+            x,
+            chi2.isf(y, 1),
+            hCL.GetXaxis().GetXmin(),
+            hCL.GetXaxis().GetXmax(),
+            0,
+            0.0,
+        )
+        y = chi2.sf(y, 1)
     else:
         raise RuntimeError("hCL is not a TH1 or TH2")
 
