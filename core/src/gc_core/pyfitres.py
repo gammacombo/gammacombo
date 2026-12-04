@@ -279,7 +279,7 @@ def df_corr_to_latex(df, savef):
         if i == j:
             return "1"
         value = df.iloc[i, j]
-        return "{-}" if abs(value) < 0.01 else f"{value:.2f}"
+        return "{-}" if pd.isna(value) or abs(value) < 0.01 else f"{value:.2f}"
 
     lines = [rf"\begin{{tabular}}{{C*{{{n}}}{{S[table-format=-1.2]}}}}", r"\hline"]
     lines.append(
