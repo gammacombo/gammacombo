@@ -30,12 +30,16 @@ or `AlmaLinux 9`:
     cmake --build <build-dir> [-j <n-cores>]
     cmake --install <build-dir>
 
-The Python helpers require Python 3.10+. As the LCG view's `site-packages` is
-read-only, install them in a virtual environment:
+The Python helpers (package `gc_core`, in `core/src/gc_core`) require Python
+3.10+. As the LCG view's `site-packages` is read-only, install them, together
+with the Python package of the `gammacombo` submodule, in a virtual environment:
 
     python -m venv --system-site-packages <venv-dir>
     source <venv-dir>/bin/activate
     python -m pip install -e . -e gammacombo
+
+Other combiner modules that ship their own Python package can be installed
+alongside, e.g. `python -m pip install -e . -e <module-dir>`.
 
 Then, you will need to source `scripts/setup-env-cvmfs.sh` (and activate the
 virtual environment) in each new shell session before running any executables.
