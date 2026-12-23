@@ -1,0 +1,155 @@
+# Build and test GammaCombo core together with CharmFitter.
+#
+# This file is shared by the pipelines of two GitLab projects, which override the variables below as needed:
+# - gammacombo/core tests its own commit with a public version of CharmFitter (`include: local`);
+# - tpajero/charm-fitter tests its own commit, which can be private, with the public version of core on GitHub
+#   (`include: remote`).
+#
+# The jobs don't use the checkout of the project they run in: `charm-init` fetches both repositories into `workspace/`,
+# with charm-fitter in its subdirectory `charm-fitter/`, and passes them to the other jobs as an artifact.
+#
+# The including file has to define the stages `initialisation`, `build` and `test`.
+
+variables:
+  NO_LBLOGIN: "1"
+  # Repositories (HTTPS URLs) and versions (branch, tag or full commit hash) to be tested
+  CORE_URL: https://github.com/gammacombo/gammacombo.git
+  CORE_REF: charm-fitter
+  CHARM_URL: https://github.com/tpajero/charm-fitter.git
+  CHARM_REF: main
+  # Plotting configurations, relative to the root of charm-fitter
+  CONFIG_FILE_WS: config/ws-combo/plotting/2024.py
+  CONFIG_FILE: config/charm-combo/plotting/WA-2026-11.py
+
+# Run only one pipeline per push: that of the merge request if there is one, or else that of the branch. This matters only
+# for tpajero/charm-fitter: gammacombo/core is a mirror of GitHub, so it has no merge requests.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - when: always
+
+.cvmfs:
+  tags:
+    - cvmfs
+  image: gitlab-registry.cern.ch/lhcb-docker/os-base/alma9-devel:latest
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  rules:
+    - when: on_success  # without rules, the jobs would not be added to merge request pipelines
+
+charm-init:
+  extends: .cvmfs
+  stage: initialisation
+  script:
+    - |
+      fetch() {  # <directory> <url> <ref>
+        echo "Fetching $3 from $2..."
+        mkdir -p "$1"
+        git -C "$1" init --quiet
+        # The job token is sent only to the CERN GitLab, and is not stored in the repository
+        git -C "$1" -c url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.cern.ch/".insteadOf="https://gitlab.cern.ch/" \
+          fetch --quiet --depth 1 "$2" "$3" || return 1
+        git -C "$1" checkout --quiet --detach FETCH_HEAD || return 1
+        git -C "$1" --no-pager log -1 --oneline
+      }
+      rm -rf workspace
+      fetch workspace "${CORE_URL}" "${CORE_REF}" || exit 1
+      fetch workspace/charm-fitter "${CHARM_URL}" "${CHARM_REF}" || exit 1
+  artifacts:
+    paths:
+      - workspace
+    expire_in: 1 days
+
+.build:
+  extends: .cvmfs
+  stage: build
+  dependencies:
+    - charm-init
+  script:
+    - cmake -B build
+    - cmake --build build
+    - cmake --install build
+
+build_gcc:
+  extends: .build
+  before_script:
+    - cd workspace
+    - source scripts/setup-env-cvmfs.sh || exit 1
+
+build_clang:
+  extends: .build
+  before_script:
+    - cd workspace
+    - source scripts/setup-env-cvmfs.sh -c || exit 1
+  artifacts:
+    paths:
+      - workspace
+    expire_in: 1 days
+
+.test:
+  extends: .cvmfs
+  stage: test
+  dependencies:
+    - build_clang
+  before_script:
+    - cd workspace
+    - source scripts/setup-env-cvmfs.sh -c || exit 1
+
+.test-python:
+  extends: .test
+  before_script:
+    - |
+      cd workspace
+      source scripts/setup-env-cvmfs.sh -c || exit 1
+      python -m venv venvs/charm
+      source venvs/charm/bin/activate
+      python -m pip install --upgrade pip
+      python -m pip install -e . -e charm-fitter
+      cd charm-fitter
+
+test-tutorial:
+  extends: .test
+  script:
+    - python scripts/run_ci_tests.py
+  artifacts:
+    when: always
+    paths:
+      - workspace/tutorial/ci_logs
+      - workspace/tutorial/plots
+      - workspace/tutorial/root
+      - workspace/tutorial/workspace.root
+    expire_in: 1 days
+
+test-blue-cpp:
+  extends: .test
+  script:
+    - ./charm-fitter/bin/BLUE/dy 0
+    - ./charm-fitter/bin/BLUE/d0-to-ksks 0
+    - ./charm-fitter/bin/BLUE/ycp 0
+
+test-blue-python:
+  extends: .test-python
+  script:
+    - python BLUE/scripts/d-to-etah.py  --no-latex
+    - python BLUE/scripts/d0-to-ksks.py --no-latex --run-all
+    - python BLUE/scripts/dy.py         --no-latex --run-all
+    - python BLUE/scripts/ycp.py        --no-latex --run-all
+  artifacts:
+    when: always
+    paths:
+      - workspace/charm-fitter/plots/BLUE
+    expire_in: 1 days
+
+test-charm-combo:
+  extends: .test-python
+  script:
+    - python scripts/ws-combo.py    -a all --rescan --no-latex --config ${CONFIG_FILE_WS}
+    - python scripts/charm-combo.py -a all --rescan --no-latex --config ${CONFIG_FILE}
+  artifacts:
+    when: always
+    paths:
+      - workspace/charm-fitter/plots/matplotlib
+      - workspace/charm-fitter/plots/par
+      - workspace/charm-fitter/plots/scanner
+    expire_in: 1 days

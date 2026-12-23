@@ -35,7 +35,7 @@ read-only, install them in a virtual environment:
 
     python -m venv --system-site-packages <venv-dir>
     source <venv-dir>/bin/activate
-    python -m pip install -e . -e charm
+    python -m pip install -e . -e charm-fitter
 
 Then, you will need to source `scripts/setup-env-cvmfs.sh` (and activate the
 virtual environment) in each new shell session before running any executables.

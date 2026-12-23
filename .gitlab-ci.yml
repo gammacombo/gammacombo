@@ -17,12 +17,16 @@ stages:
   - build
   - test
 
+# Build and test this commit of core, by default with the `main` branch of charm-fitter on GitHub. To test another public
+# version of charm-fitter, start a pipeline with the variables CHARM_URL and CHARM_REF, as the `gitlab-tests` GitHub
+# Action of charm-fitter does for the branches pushed to GitHub.
+include:
+  - local: ci/charm-tests.yml
+
 variables:
-  NO_LBLOGIN: "1"
   GIT_SUBMODULE_STRATEGY: none
-  CHARM_BRANCH: main
-  CONFIG_FILE_WS: config/ws-combo/plotting/2024.py
-  CONFIG_FILE: config/charm-combo/plotting/WA-2026-11.py
+  CORE_URL: ${CI_PROJECT_URL}.git
+  CORE_REF: $CI_COMMIT_SHA
 
 check-formatting:
   stage: pre-commit
@@ -41,158 +45,3 @@ check-formatting:
       pip install six
   script:
     - pre-commit run --all-files --show-diff-on-failure
-
-charm-init:
-  stage: initialisation
-  tags:
-    - cvmfs
-  image: gitlab-registry.cern.ch/lhcb-docker/os-base/alma9-devel:latest
-  script:
-    - |
-      echo "Initialise charm-fitter repository..."
-      git clone https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.cern.ch/gammacombo/charm.git charm-fitter
-      cd charm-fitter
-      git fetch origin
-      echo "Checking out branch ${CHARM_BRANCH}..."
-      git checkout $CHARM_BRANCH --
-      git pull origin $CHARM_BRANCH
-      cd ..
-      source scripts/setup-env-cvmfs.sh -c || exit 1
-  artifacts:
-    when: on_success
-    untracked: true
-    paths:
-      - charm-fitter
-    access: all
-    expire_in: 1 days
-
-build_gcc:
-  tags:
-    - cvmfs
-  image: gitlab-registry.cern.ch/lhcb-docker/os-base/alma9-devel:latest
-  before_script:
-    - source scripts/setup-env-cvmfs.sh || exit 1
-  stage: build
-  dependencies:
-    - charm-init
-  script:
-    - |
-      cmake -B build
-      cmake --build build
-      cmake --install build
-
-.select_runner:
-  tags:
-    - cvmfs
-  image: gitlab-registry.cern.ch/lhcb-docker/os-base/alma9-devel:latest
-  before_script:
-    - source scripts/setup-env-cvmfs.sh -c || exit 1
-
-build_clang:
-  extends: .select_runner
-  stage: build
-  dependencies:
-    - charm-init
-  script:
-    - |
-      cmake -B build
-      cmake --build build
-      cmake --install build
-  artifacts:
-    when: on_success
-    untracked: true
-    paths:
-      - build
-      - tutorial
-      - charm-fitter
-    access: all
-    expire_in: 1 days
-
-.test:
-  extends: .select_runner
-  stage: test
-  dependencies:
-    - build_clang
-
-test-tutorial:
-  extends: .test
-  stage: test
-  script:
-    - python scripts/run_ci_tests.py
-  artifacts:
-    when: always
-    paths:
-      - tutorial/ci_logs
-      - tutorial/plots
-      - tutorial/root
-      - tutorial/workspace.root
-    expire_in: 1 days
-
-test-blue-cpp:
-  extends: .test
-  stage: test
-  dependencies:
-    - build_clang
-  tags:
-    - cvmfs
-  image: gitlab-registry.cern.ch/lhcb-docker/os-base/alma9-devel:latest
-  before_script:
-    - source scripts/setup-env-cvmfs.sh -c || exit 1
-  script:
-    - ./charm-fitter/bin/BLUE/dy 0
-    - ./charm-fitter/bin/BLUE/d0-to-ksks 0
-    - ./charm-fitter/bin/BLUE/ycp 0
-
-test-blue-python:
-  extends: .test
-  stage: test
-  dependencies:
-    - build_clang
-  tags:
-    - cvmfs
-  image: gitlab-registry.cern.ch/lhcb-docker/os-base/alma9-devel:latest
-  before_script:
-    - |
-      source scripts/setup-env-cvmfs.sh -c || exit 1
-      python -m venv venvs/charm
-      source venvs/charm/bin/activate
-      python -m pip install --upgrade pip
-      python -m pip install -e . -e charm-fitter
-      cd charm-fitter
-  script:
-    - python BLUE/scripts/d-to-etah.py  --no-latex
-    - python BLUE/scripts/d0-to-ksks.py --no-latex --run-all
-    - python BLUE/scripts/dy.py         --no-latex --run-all
-    - python BLUE/scripts/ycp.py        --no-latex --run-all
-  artifacts:
-    when: always
-    paths:
-      - charm-fitter/plots/BLUE
-    expire_in: 1 days
-
-test-charm-combo:
-  extends: .test
-  stage: test
-  dependencies:
-    - build_clang
-  tags:
-    - cvmfs
-  image: gitlab-registry.cern.ch/lhcb-docker/os-base/alma9-devel:latest
-  before_script:
-    - |
-      source scripts/setup-env-cvmfs.sh -c || exit 1
-      python -m venv venvs/charm
-      source venvs/charm/bin/activate
-      python -m pip install --upgrade pip
-      python -m pip install -e . -e charm-fitter
-      cd charm-fitter
-  script:
-    - python scripts/ws-combo.py    -a all --rescan --no-latex --config ${CONFIG_FILE_WS}
-    - python scripts/charm-combo.py -a all --rescan --no-latex --config ${CONFIG_FILE}
-  artifacts:
-    when: always
-    paths:
-      - charm-fitter/plots/matplotlib
-      - charm-fitter/plots/par
-      - charm-fitter/plots/scanner
-    expire_in: 1 days
