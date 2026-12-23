@@ -68,6 +68,9 @@ DoxyWarnings.log
 # Python packaging
 *.egg-info/
 
+# Python venv
+*.venv/
+
 # QMTest byproducts
 **/tests/qmtest/*.*
 !**/tests/qmtest/*.qms
