@@ -7,6 +7,9 @@ name = "gc_core"
 version = "0.1.0"
 description = "Plotting utils for the LHCb frequentist combination framework"
 requires-python = ">=3.10"
+dependencies = [
+  "scour",  # compression of SVG files
+]
 
 [tool.setuptools.packages.find]
 where = ["core/src"]

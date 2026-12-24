@@ -37,6 +37,11 @@ read-only, install them in a virtual environment:
     source <venv-dir>/bin/activate
     python -m pip install -e . -e charm-fitter
 
+They compress the plots when saving them if the following optional programs are
+installed: [Ghostscript](https://ghostscript.com/) for PDF and EPS, and
+[oxipng](https://github.com/oxipng/oxipng) for PNG. Saving plots as EPS requires
+[poppler](https://poppler.freedesktop.org/).
+
 Then, you will need to source `scripts/setup-env-cvmfs.sh` (and activate the
 virtual environment) in each new shell session before running any executables.
 If `CVMFS` is not available or your OS is not supported,

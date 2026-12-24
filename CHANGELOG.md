@@ -8,6 +8,8 @@ and this project adheres to
 ## 1.4.0 [Unreleased]
 
 ### Added
+* The Matplotlib plots are compressed when they are saved, and can be saved as EPS
+  (`gc_core.utils.save_figure`).
 
 ### Changed
 * Removed stateless classes `ColorBuilder`, `FitResultDump` and `TGraphTools`
