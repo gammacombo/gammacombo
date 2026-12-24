@@ -190,9 +190,10 @@ def _extend_grid_to_edges(
     evaluated at bin centres).
 
     The values at the new points are linearly extrapolated from the two outermost points. The nearest value is used
-    instead where either of them did not converge (z >= zfail or non finite) or where the grid has a single point,
-    and extrapolated values are not allowed to fall below the global minimum `zmin`. Each limit is extended
-    independently: a limit that does not lie half a bin outside the outermost point is left untouched.
+    instead where either of them did not converge (z >= zfail or non finite), where the grid has a single point, or where
+    z drops abruptly at the outermost point (the profile jumps to another minimum), since the extrapolation would then
+    create a false minimum. Extrapolated values are not allowed to fall below the global minimum `zmin`. Each limit is
+    extended independently: a limit that does not lie half a bin outside the outermost point is left untouched.
 
     Args:
         centers: 1D array of the (increasing, equally spaced) scan points along `axis`.
@@ -211,24 +212,28 @@ def _extend_grid_to_edges(
     half_bin = (hi - lo) / (2 * len(centers))
     tol = 1e-6 * half_bin
 
-    def edge_values(i0: int, i1: int) -> np.ndarray:
-        """Values at the new edge point, extrapolated from the outermost point `i0` and its neighbour `i1`."""
+    def edge_values(i0: int, i1: int, i2: int) -> np.ndarray:
+        """Values at the new edge point, extrapolated from the outermost point `i0` and its neighbours."""
         z0 = np.take(z, i0, axis=axis)
         if len(centers) < 2:
             return z0
         z1 = np.take(z, i1, axis=axis)
         zext = np.maximum(z0 + 0.5 * (z0 - z1), zmin)
         valid = np.isfinite(z0) & np.isfinite(z1) & (z0 < zfail) & (z1 < zfail)
+        if len(centers) > 2:
+            # towards a minimum, the steps of a smooth profile get smaller (with a tolerance of 1 unit of chi2)
+            z2 = np.take(z, i2, axis=axis)
+            valid &= ~(z1 - z0 > 2 * np.abs(z2 - z1) + 1)
         return np.where(valid, zext, z0)
 
     if abs(centers[0] - lo - half_bin) < tol:
         centers = np.insert(centers, 0, lo)
-        z = np.concatenate([np.expand_dims(edge_values(0, 1), axis), z], axis=axis)
+        z = np.concatenate([np.expand_dims(edge_values(0, 1, 2), axis), z], axis=axis)
     if abs(hi - centers[-1] - half_bin) < tol:
         n = z.shape[axis]
         centers = np.append(centers, hi)
         z = np.concatenate(
-            [z, np.expand_dims(edge_values(n - 1, n - 2), axis)], axis=axis
+            [z, np.expand_dims(edge_values(n - 1, n - 2, n - 3), axis)], axis=axis
         )
 
     return centers, z
