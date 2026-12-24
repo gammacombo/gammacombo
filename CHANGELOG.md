@@ -22,3 +22,5 @@ and this project adheres to
 * Delete copy constructors and copy assignment operators for resource-managing
   classes.
 * Headers are now self-sufficient.
+* Python: `corr_plot` failed with pandas >= 3.0, where `DataFrame.values` can be
+  read-only. It no longer modifies the input data frame.
