@@ -8,7 +8,13 @@ version = "0.1.0"
 description = "Plotting utils for the LHCb frequentist combination framework"
 requires-python = ">=3.10"
 dependencies = [
+  "matplotlib",
+  "numpy",
+  "pandas",
+  "scipy",
   "scour",  # compression of SVG files
+  "tabulate",
+  "uncertainties",
 ]
 
 [tool.setuptools.packages.find]
