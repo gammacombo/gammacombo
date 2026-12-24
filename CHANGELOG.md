@@ -10,8 +10,32 @@ and this project adheres to
 ### Added
 * The Matplotlib plots are compressed when they are saved, and can be saved as EPS
   (`gc_core.utils.save_figure`).
+* CharmFitter combiner module, as the git submodule `charm-fitter`.
+* `--fix-from-parfile <par1,par2,...>`: fix parameters to their values in the
+  parameter file given with `--fix-parfile` (or, if not given, `--parfile`).
+  Like `--fix`, given once it applies to all combinations.
+* `--externalscan`, `--externallabel` and `--externalscanonly`: overlay scans
+  read from external ROOT files (histograms `hCL` and, optionally, `hCLs`).
+* `GammaComboEngine::setBatchScriptArgs()`: command line rerun by the batch jobs,
+  for executables that strip their own options before building the engine.
+* `GammaComboEngine::getCombinersIds()` and `GammaComboEngine::getPdfs()`.
+* `PDF_Abs::loadExtParameters()` overload taking a `ParameterCache`.
+* `Utils::makeTheoryVar(name, formula, pars)` overload, with title = name.
+* Python package `gc_core` (`pip install -e .`), with the former
+  `scripts/gc_mpl_tools.py` (`gc_core.mpl_tools`) and `scripts/pyfitres.py`
+  (`gc_core.pyfitres`), and `gc_core.utils.load_gc_core_lib()`.
+* Python (`gc_core.mpl_tools`): `read_external_scan`, option `labelpad` of
+  `plot2d`, and extra lines and markers in the legends.
 
 ### Changed
+* ROOT 6.38 and Python 3.10 or newer are required. Freetype is no longer needed.
+* `scripts/setup-env-cvmfs.sh` uses LCG 109, and no longer supports RHEL 8.
+* Removed the class `RooMultiPdf`, which is now part of RooFit.
+* Removed the deprecated `scripts/gc_mpl.py`.
+* The default group logo (`--group`) is "CharmFitter" (was "GammaCombo").
+* Setting constant a parameter that is not in the workspace is a warning (was an
+  error).
+* `Utils::makeTheoryVar` removes repeated spaces from the formula.
 * Removed stateless classes `ColorBuilder`, `FitResultDump` and `TGraphTools`
 * Moved `float` -> `double` for all variables except for the ones stored in
   `TTree`s and the ones that are `float` in ROOT (`Minuit` internally uses
@@ -22,5 +46,14 @@ and this project adheres to
 * Delete copy constructors and copy assignment operators for resource-managing
   classes.
 * Headers are now self-sufficient.
+* `--fix` given a single time applies to all combinations, as documented.
+* Crash when an executable is run without arguments.
+* 2D Prob scans ignore the fits that did not converge, which could give a
+  spuriously low minimum.
+* Parameter files with a parameter before the first solution give a clear error.
+* `MethodPluginScan` built from a `PDF_Datasets` sets the workspace before using
+  it.
+* Python: `read_gc_scan` crash on file close, and wrong y axis for 2D scans with
+  different numbers of bins in x and y.
 * Python: `corr_plot` failed with pandas >= 3.0, where `DataFrame.values` can be
   read-only. It no longer modifies the input data frame.
