@@ -1009,6 +1009,7 @@ def text_logo(
     *,
     ax: matplotlib.axes.Axes | None = None,
     box_alignment: tuple[float, float] = (0, 1),
+    align: Literal["left", "center", "right"] = "left",
 ) -> None:
     """Add a text logo at the specified position with given lines and font sizes.
 
@@ -1017,6 +1018,7 @@ def text_logo(
         lines: List of (text, font size) pairs for each line.
         ax: Matplotlib Axes object to draw the logo on. Defaults to the current axes.
         box_alignment: Alignment of the text box relative to the position.
+        align: Horizontal alignment of the lines within the text box.
     """
     ax = ax or plt.gca()
     font = {"family": "Times New Roman", "weight": 400}
@@ -1031,7 +1033,7 @@ def text_logo(
         )
         for text, fontsize in lines
     ]
-    box = VPacker(children=children, align="left", sep=1)
+    box = VPacker(children=children, align=align, sep=1)
     ab = AnnotationBbox(
         box,
         pos,
