@@ -525,6 +525,10 @@ def print_cl(
     if ypar is not None:
         return
 
+    # custom prefixes do not allow to deduce the name of the CL interval file
+    if "scanner" not in prefix:
+        return
+
     pref = prefix.split("scanner")[1]
     suff = "Prob" if prob else "Plugin"
     fname = f"plots/cl/clintervals{pref}_{xpar}_{suff}.py"
