@@ -135,8 +135,37 @@ def read1dscan(
     return x, y, None, bf
 
 
+def _despike(z: np.ndarray, gap: float = 0.5) -> np.ndarray:
+    """Replace the isolated one-bin spikes of a 2D chi2 grid by the median of their 8 neighbours.
+
+    Typical spikes are single fits that failed, or the start point of a scan started from the solution of another
+    combiner. A spike is a bin that is outside the range spanned by its neighbours by more than `gap`, and by more than
+    the width of that range. The minimum of a parabola never qualifies, nor do groups of adjacent failed fits.
+
+    Args:
+        z: Chi2 values at the scan points.
+        gap: Minimum distance (in units of chi2) of a spike from the range spanned by its neighbours.
+
+    Returns:
+        A copy of the grid, without the spikes.
+    """
+    padded = np.pad(z, 1, mode="edge")
+    ny, nx = z.shape
+    neighbours = np.stack(
+        [
+            padded[1 + dy : 1 + dy + ny, 1 + dx : 1 + dx + nx]
+            for dy, dx in itertools.product((-1, 0, 1), repeat=2)
+            if (dy, dx) != (0, 0)
+        ]
+    )
+    lo, hi = neighbours.min(axis=0), neighbours.max(axis=0)
+    dist = np.maximum(lo - z, z - hi)
+    spike = (dist > gap) & (dist > hi - lo)
+    return np.where(spike, np.median(neighbours, axis=0), z)
+
+
 def read2dscan(
-    h: r.TH2, bf: list[float], minnll: float
+    h: r.TH2, bf: list[float], minnll: float, despike: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[float]]:
     """Convert a 2D GammaCombo chi2 scan histogram into a Delta chi2 grid.
 
@@ -144,6 +173,7 @@ def read2dscan(
         h: Histogram of the minimum chi2 (hChi2min) at each scan point, evaluated at the bin centres.
         bf: Best-fit values of the two scanned parameters.
         minnll: Global minimum chi2, subtracted to obtain the Delta chi2.
+        despike: Whether to replace isolated outlying bins by the median of their neighbours (see `_despike`).
 
     Returns:
         A tuple (x, y, z, bf), where x and y are the meshgrid of the scan points and z the Delta chi2 on that grid, with
@@ -171,6 +201,9 @@ def read2dscan(
 
     # convert to right format
     z = entries.reshape((h.GetNbinsX(), h.GetNbinsY())).T
+    # before extending the grid, not to extrapolate the spikes
+    if despike:
+        z = _despike(z)
 
     # The scan points sit at the bin centres, i.e. half a bin inside the scan range: extend the grid to the edges of
     # the histogram, so that the contours reach the limits of the scan range (e.g. physical boundaries like x12 = 0)
@@ -256,7 +289,19 @@ def eval1DPoint(res, x):
     return f(x)
 
 
-def read_gc_scan(scanfile, parfile, pars):
+def read_gc_scan(scanfile, parfile, pars, despike=False):
+    """Read a 1D or 2D Prob scan and its best-fit point.
+
+    Args:
+        scanfile (str): Path to the scanner ROOT file.
+        parfile (str): Path to the parameter file with the best fit.
+        pars (list[str]): Names of the one or two scanned parameters.
+        despike (bool): Whether to replace isolated outlying bins of 2D scans by the median of their neighbours (see
+            `_despike`). It has no effect on 1D scans.
+
+    Returns:
+        See `read1dscan` and `read2dscan`.
+    """
     if not os.path.exists(scanfile):
         raise RuntimeError("No such file", scanfile)
     if not os.path.exists(parfile):
@@ -298,7 +343,7 @@ def read_gc_scan(scanfile, parfile, pars):
     h.SetDirectory(0)
 
     if h.InheritsFrom("TH2") and len(pars) == 2:
-        res = read2dscan(h, bf, minnll)
+        res = read2dscan(h, bf, minnll, despike=despike)
     elif h.InheritsFrom("TH1"):
         res = read1dscan(h, bf, minnll)
     else:

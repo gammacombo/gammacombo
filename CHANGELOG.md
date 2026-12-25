@@ -27,6 +27,8 @@ and this project adheres to
 * Python (`gc_core.mpl_tools`): `read_external_scan`, option `labelpad` of
   `plot2d`, and extra lines and markers in the legends.
 * Python (`gc_core.mpl_tools`): `text_logo` (generic multi-line logo).
+* Python (`gc_core.mpl_tools`): option `despike` of `read_gc_scan` (off by default), to replace isolated outlying bins
+  of 2D scans, e.g. failed fits, by the median of their neighbours.
 
 ### Changed
 * ROOT 6.38 and Python 3.10 or newer are required. Freetype is no longer needed.
