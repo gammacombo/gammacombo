@@ -43,7 +43,8 @@ and this project adheres to
   "LHCb"), and the font follows `text.usetex`.
 * Python: `corr_plot` draws vector cells (no rasterised EPS), scales fonts and annotations to the cells, leaves NaN
   cells empty, and takes an optional `scale`.
-* Python: `df_corr_to_latex` writes a siunitx `tabular` directly and no longer returns the dataframe.
+* Python: `df_corr_to_latex` writes a siunitx `tabular` directly and no longer returns the dataframe, and writes
+  undefined (NaN) correlations as `n/a`.
 * Removed stateless classes `ColorBuilder`, `FitResultDump` and `TGraphTools`
 * Moved `float` -> `double` for all variables except for the ones stored in
   `TTree`s and the ones that are `float` in ROOT (`Minuit` internally uses

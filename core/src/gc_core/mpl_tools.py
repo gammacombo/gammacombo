@@ -89,12 +89,19 @@ def _insert_best_fit(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Insert the best-fit point, with p-value 1, in the curve of a 1D scan.
 
+    If the best fit coincides with a scan point, the p-value of that point is set to 1 instead, to keep x free of
+    duplicates.
+
     The curve is returned unchanged if the best fit lies outside the scanned range, since joining it to the scan points
     would draw a straight line across the plot.
     """
     if not x[0] <= bf <= x[-1]:
         return x, y
     index = np.searchsorted(x, bf)
+    if x[index] == bf:
+        y = y.copy()
+        y[index] = 1.0
+        return x, y
     return np.insert(x, index, bf), np.insert(y, index, 1.0)
 
 
@@ -141,6 +148,9 @@ def _despike(z: np.ndarray, gap: float = 0.5) -> np.ndarray:
     Typical spikes are single fits that failed, or the start point of a scan started from the solution of another
     combiner. A spike is a bin that is outside the range spanned by its neighbours by more than `gap`, and by more than
     the width of that range. The minimum of a parabola never qualifies, nor do groups of adjacent failed fits.
+
+    Spikes in the outermost bins are not removed: with neighbours on one side only, they cannot be told apart from the
+    steep corners of a smooth profile.
 
     Args:
         z: Chi2 values at the scan points.
@@ -235,10 +245,11 @@ def _extend_grid_to_edges(
     evaluated at bin centres).
 
     The values at the new points are linearly extrapolated from the two outermost points. The nearest value is used
-    instead where either of them did not converge (z >= zfail or non finite), where the grid has a single point, or where
-    z drops abruptly at the outermost point (the profile jumps to another minimum), since the extrapolation would then
-    create a false minimum. Extrapolated values are not allowed to fall below the global minimum `zmin`. Each limit is
-    extended independently: a limit that does not lie half a bin outside the outermost point is left untouched.
+    instead where either of them did not converge (z >= zfail or non finite), where the outermost point is below the
+    global minimum `zmin` by more than the numerical noise, where the grid has a single point, or where z drops abruptly
+    at the outermost point (the profile jumps to another minimum), since the extrapolation would then create a false
+    minimum. Extrapolated values are not allowed to fall below the global minimum `zmin`. Each limit is extended
+    independently: a limit that does not lie half a bin outside the outermost point is left untouched.
 
     Args:
         centers: 1D array of the (increasing, equally spaced) scan points along `axis`.
@@ -254,34 +265,36 @@ def _extend_grid_to_edges(
     """
     if len(centers) == 0:
         return centers, z
-    half_bin = (hi - lo) / (2 * len(centers))
+    n = len(centers)  # number of scan points, before adding the edges
+    half_bin = (hi - lo) / (2 * n)
     tol = 1e-6 * half_bin
 
     def edge_values(i0: int, i1: int, i2: int) -> np.ndarray:
         """Values at the new edge point, extrapolated from the outermost point `i0` and its neighbours."""
         z0 = np.take(z, i0, axis=axis)
-        if len(centers) < 2:
+        if n < 2:
             return z0
         z1 = np.take(z, i1, axis=axis)
         zext = np.maximum(z0 + 0.5 * (z0 - z1), zmin)
         valid = np.isfinite(z0) & np.isfinite(z1) & (z0 < zfail) & (z1 < zfail)
-        if len(centers) > 2:
+        # a failed fit below the global minimum would otherwise be clamped to zmin, i.e. become a false best fit
+        valid &= z0 >= zmin - NEGATIVE_DCHI2_TOL
+        if n > 2:
             # towards a minimum, the steps of a smooth profile get smaller (with a tolerance of 1 unit of chi2)
             z2 = np.take(z, i2, axis=axis)
             valid &= ~(z1 - z0 > 2 * np.abs(z2 - z1) + 1)
         return np.where(valid, zext, z0)
 
+    # compute both edges from the original grid, before adding either of them
+    new_centers, new_z = [centers], [z]
     if abs(centers[0] - lo - half_bin) < tol:
-        centers = np.insert(centers, 0, lo)
-        z = np.concatenate([np.expand_dims(edge_values(0, 1, 2), axis), z], axis=axis)
+        new_centers.insert(0, [lo])
+        new_z.insert(0, np.expand_dims(edge_values(0, 1, 2), axis))
     if abs(hi - centers[-1] - half_bin) < tol:
-        n = z.shape[axis]
-        centers = np.append(centers, hi)
-        z = np.concatenate(
-            [z, np.expand_dims(edge_values(n - 1, n - 2, n - 3), axis)], axis=axis
-        )
+        new_centers.append([hi])
+        new_z.append(np.expand_dims(edge_values(n - 1, n - 2, n - 3), axis))
 
-    return centers, z
+    return np.concatenate(new_centers), np.concatenate(new_z, axis=axis)
 
 
 def eval1DPoint(res, x):
@@ -1267,12 +1280,10 @@ def corr_plot(
 
     tick_size = points(rcParams["xtick.labelsize"]) * scale
     ax.tick_params(labelsize=tick_size)
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
+    # not fig.canvas.draw() and get_renderer(), which not all backends provide (e.g. pdf and svg)
+    fig.draw_without_rendering()
     # ... but well within a cell height, or neighbouring y labels would overlap and squeeze the matrix
-    max_tick_size = (
-        0.6 * ax.get_window_extent(renderer).height / corr.shape[0] * 72 / fig.dpi
-    )
+    max_tick_size = 0.6 * ax.get_window_extent().height / corr.shape[0] * 72 / fig.dpi
     tick_size = min(tick_size, max_tick_size)
     ax.tick_params(labelsize=tick_size)
     cb.ax.tick_params(labelsize=tick_size)
@@ -1280,15 +1291,15 @@ def corr_plot(
         rcParams["xtick.labelsize"]
     )
     cb.set_label("Correlation", size=tick_size * title_ratio)
-    fig.canvas.draw()
+    fig.draw_without_rendering()
 
     # size the annotations to fill the cells: measure the widest label at a reference size on the final layout
     # (after the tick labels and colour bar have taken their space), then rescale it to the cell size
     ref_size = 10
     probe = ax.text(0, 0, "$-0.00$", fontsize=ref_size, ha="center", va="center")
-    text_bb = probe.get_window_extent(renderer)
+    text_bb = probe.get_window_extent()
     probe.remove()
-    ax_bb = ax.get_window_extent(renderer)
+    ax_bb = ax.get_window_extent()
     cell_w, cell_h = ax_bb.width / corr.shape[1], ax_bb.height / corr.shape[0]
     # leave a margin of ~25% horizontally and ~40% vertically
     annot_size = ref_size * min(

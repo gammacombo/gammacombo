@@ -267,7 +267,8 @@ def df_corr_to_latex(df, savef):
     """Write the upper triangle of a correlation dataframe as a LaTeX tabular.
 
     Column names (``_`` removed) are used as macros. Needs siunitx and a math-mode ``C`` column type
-    (``\\newcolumntype{C}{>{$}c<{$}}``). Values below 0.01 in absolute value are written as "-".
+    (``\\newcolumntype{C}{>{$}c<{$}}``). Values below 0.01 in absolute value are written as "-", undefined
+    (NaN) ones, e.g. of parameters with zero uncertainty, as "n/a".
     """
     names = ["\\" + str(col).replace("_", "") for col in df.columns]
     n = len(names)
@@ -276,9 +277,11 @@ def df_corr_to_latex(df, savef):
     def cell(i, j):
         if j < i:
             return ""
+        value = df.iloc[i, j]
+        if np.isnan(value):
+            return "{n/a}"
         if i == j:
             return "1"
-        value = df.iloc[i, j]
         return "{-}" if abs(value) < 0.01 else f"{value:.2f}"
 
     lines = [rf"\begin{{tabular}}{{C*{{{n}}}{{S[table-format=-1.2]}}}}", r"\hline"]
