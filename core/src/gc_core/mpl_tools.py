@@ -1,6 +1,7 @@
 import importlib
 import itertools
 import os
+from pathlib import Path
 
 import matplotlib.patches as patches
 import matplotlib.pyplot as plt
@@ -11,6 +12,8 @@ from matplotlib.lines import Line2D
 from scipy.interpolate import interp1d
 from scipy.stats import chi2
 from tabulate import tabulate
+
+from gc_core.utils import save_figure
 
 
 def load_interval(fname):
@@ -697,7 +700,7 @@ def plot1d(
 
     if save:
         fig = plt.gcf()
-        fig.savefig(save)
+        save_figure(fig, Path(save))
 
 
 def plot2d(
@@ -880,7 +883,7 @@ def plot2d(
 
     if save:
         fig = plt.gcf()
-        fig.savefig(save)
+        save_figure(fig, Path(save))
 
 
 def lhcb_logo(pos=[0.02, 0.88], prelim=False, date=None, ax=None):
@@ -1004,7 +1007,8 @@ def corr_plot(df, savef=None, names=None):
     if names == "columns":
         names = df.columns.values
 
-    corr = df.values
+    # copy: pandas >= 3.0 views are read-only
+    corr = df.to_numpy(dtype=float, copy=True)
 
     for (j, i), value in np.ndenumerate(corr):
         if j > i:
@@ -1048,10 +1052,11 @@ def corr_plot(df, savef=None, names=None):
         ax.minorticks_off()
 
     if savef is not None:
-        fig.savefig(savef)
-        if ".pdf" in savef:
+        savef = Path(savef)
+        save_figure(fig, savef)
+        if savef.suffix == ".pdf":
             for ext in [".png", ".ps"]:
-                fig.savefig(savef.replace(".pdf", ext))
+                save_figure(fig, savef.with_suffix(ext))
 
 
 class plotter:
@@ -1273,5 +1278,9 @@ class plotter:
                     fontsize=16,
                 )
 
-        fig.savefig(self.save)
-        fig.savefig(self.save.replace("pdf", "png"))
+        path = Path(self.save)
+        save_figure(fig, path)
+        if path.suffix == ".pdf":
+            # The PNG of plots/pdf/x.pdf goes to plots/png/x.png
+            dirs = ["png" if d == "pdf" else d for d in path.parent.parts]
+            save_figure(fig, Path(*dirs, f"{path.stem}.png"))
