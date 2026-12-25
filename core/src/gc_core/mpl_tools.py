@@ -1,19 +1,33 @@
+import copy
 import importlib
 import itertools
 import os
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
+import matplotlib
 import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import numpy as np
 import ROOT as r
 from matplotlib import rcParams
+from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
+from matplotlib.offsetbox import AnnotationBbox, TextArea, VPacker
 from scipy.interpolate import interp1d
 from scipy.stats import chi2
 from tabulate import tabulate
 
 from gc_core.utils import save_figure
+
+if TYPE_CHECKING:
+    import pandas as pd
+
+# Negative Delta chi2 values down to -NEGATIVE_DCHI2_TOL are considered numerical noise around the minimum (finite
+# precision of the minimum FCN and of the float scan histogram) and clipped to zero in 2D plots, rather than being
+# treated as points where the scan failed to converge
+NEGATIVE_DCHI2_TOL = 1e-3
 
 
 def load_interval(fname):
@@ -70,11 +84,51 @@ def print_interval(fname, nsigma=1, floatfmt=[]):
     )
 
 
-def read1dscan(h, bf, minnll):
+def _insert_best_fit(
+    x: np.ndarray, y: np.ndarray, bf: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Insert the best-fit point, with p-value 1, in the curve of a 1D scan.
+
+    If the best fit coincides with a scan point, the p-value of that point is set to 1 instead, to keep x free of
+    duplicates.
+
+    The curve is returned unchanged if the best fit lies outside the scanned range, since joining it to the scan points
+    would draw a straight line across the plot.
+    """
+    if not x[0] <= bf <= x[-1]:
+        return x, y
+    index = np.searchsorted(x, bf)
+    if x[index] == bf:
+        y = y.copy()
+        y[index] = 1.0
+        return x, y
+    return np.insert(x, index, bf), np.insert(y, index, 1.0)
+
+
+def read1dscan(
+    h: r.TH1, bf: list[float], minnll: float
+) -> tuple[np.ndarray, np.ndarray, None, list[float]]:
+    """Convert a 1D GammaCombo chi2 scan histogram into a p-value curve.
+
+    Args:
+        h: Histogram of the minimum chi2 (hChi2min) at each scan point, evaluated at the bin centres.
+        bf: Best-fit value of the scanned parameter (one entry).
+        minnll: Global minimum chi2, subtracted to obtain the Delta chi2.
+
+    Returns:
+        A tuple (x, y, None, bf), where x are the scan points and y the corresponding p-values. The scan points are the
+        bin centres, extended to the limits of the scan range (see `_extend_grid_to_edges`), with the best-fit point
+        inserted at p = 1 if it lies inside the scan range.
+    """
     assert len(bf) == 1
 
     x = np.array([h.GetBinCenter(b) for b in range(1, h.GetNbinsX() + 1)])
     y = np.array([h.GetBinContent(b) for b in range(1, h.GetNbinsX() + 1)])
+
+    # extend the scan points (at the bin centres) to the limits of the scan range
+    x, y = _extend_grid_to_edges(
+        x, y, h.GetXaxis().GetXmin(), h.GetXaxis().GetXmax(), 0, minnll
+    )
 
     # get chi2 as DeltaChi2
     y -= minnll
@@ -83,14 +137,59 @@ def read1dscan(h, bf, minnll):
 
     # insert the best fit
     assert len(x) == len(y)
-    index = np.argmax(x > bf)
-    x = np.insert(x, index, bf)
-    y = np.insert(y, index, 1.0)
+    x, y = _insert_best_fit(x, y, bf[0])
 
     return x, y, None, bf
 
 
-def read2dscan(h, bf, minnll):
+def _despike(z: np.ndarray, gap: float = 0.5) -> np.ndarray:
+    """Replace the isolated one-bin spikes of a 2D chi2 grid by the median of their 8 neighbours.
+
+    Typical spikes are single fits that failed, or the start point of a scan started from the solution of another
+    combiner. A spike is a bin that is outside the range spanned by its neighbours by more than `gap`, and by more than
+    the width of that range. The minimum of a parabola never qualifies, nor do groups of adjacent failed fits.
+
+    Spikes in the outermost bins are not removed: with neighbours on one side only, they cannot be told apart from the
+    steep corners of a smooth profile.
+
+    Args:
+        z: Chi2 values at the scan points.
+        gap: Minimum distance (in units of chi2) of a spike from the range spanned by its neighbours.
+
+    Returns:
+        A copy of the grid, without the spikes.
+    """
+    padded = np.pad(z, 1, mode="edge")
+    ny, nx = z.shape
+    neighbours = np.stack(
+        [
+            padded[1 + dy : 1 + dy + ny, 1 + dx : 1 + dx + nx]
+            for dy, dx in itertools.product((-1, 0, 1), repeat=2)
+            if (dy, dx) != (0, 0)
+        ]
+    )
+    lo, hi = neighbours.min(axis=0), neighbours.max(axis=0)
+    dist = np.maximum(lo - z, z - hi)
+    spike = (dist > gap) & (dist > hi - lo)
+    return np.where(spike, np.median(neighbours, axis=0), z)
+
+
+def read2dscan(
+    h: r.TH2, bf: list[float], minnll: float, despike: bool = False
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[float]]:
+    """Convert a 2D GammaCombo chi2 scan histogram into a Delta chi2 grid.
+
+    Args:
+        h: Histogram of the minimum chi2 (hChi2min) at each scan point, evaluated at the bin centres.
+        bf: Best-fit values of the two scanned parameters.
+        minnll: Global minimum chi2, subtracted to obtain the Delta chi2.
+        despike: Whether to replace isolated outlying bins by the median of their neighbours (see `_despike`).
+
+    Returns:
+        A tuple (x, y, z, bf), where x and y are the meshgrid of the scan points and z the Delta chi2 on that grid, with
+        shape (n_y, n_x). The grid of bin centres is extended along both axes to the limits of the scan range (see
+        `_extend_grid_to_edges`), so that contours reach the boundaries of the scanned region.
+    """
     assert len(bf) == 2
 
     xcenters = np.array(
@@ -111,11 +210,91 @@ def read2dscan(h, bf, minnll):
     )
 
     # convert to right format
+    z = entries.reshape((h.GetNbinsX(), h.GetNbinsY())).T
+    # before extending the grid, not to extrapolate the spikes
+    if despike:
+        z = _despike(z)
+
+    # The scan points sit at the bin centres, i.e. half a bin inside the scan range: extend the grid to the edges of
+    # the histogram, so that the contours reach the limits of the scan range (e.g. physical boundaries like x12 = 0)
+    xcenters, z = _extend_grid_to_edges(
+        xcenters, z, h.GetXaxis().GetXmin(), h.GetXaxis().GetXmax(), 1, minnll
+    )
+    ycenters, z = _extend_grid_to_edges(
+        ycenters, z, h.GetYaxis().GetXmin(), h.GetYaxis().GetXmax(), 0, minnll
+    )
+
     x, y = np.meshgrid(xcenters, ycenters)
-    z = entries.reshape((h.GetNbinsX(), h.GetNbinsY()))
-    z = z.T - minnll
+    z = z - minnll
 
     return x, y, z, bf
+
+
+def _extend_grid_to_edges(
+    centers: np.ndarray,
+    z: np.ndarray,
+    lo: float,
+    hi: float,
+    axis: int,
+    zmin: float,
+    zfail: float = 1e5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Add grid points at the scan-range limits `lo` and `hi` along `axis` of `z`.
+
+    The points are added only if the outermost points lie half a bin inside the limits (as is the case for scans
+    evaluated at bin centres).
+
+    The values at the new points are linearly extrapolated from the two outermost points. The nearest value is used
+    instead where either of them did not converge (z >= zfail or non finite), where the outermost point is below the
+    global minimum `zmin` by more than the numerical noise, where the grid has a single point, or where z drops abruptly
+    at the outermost point (the profile jumps to another minimum), since the extrapolation would then create a false
+    minimum. Extrapolated values are not allowed to fall below the global minimum `zmin`. Each limit is extended
+    independently: a limit that does not lie half a bin outside the outermost point is left untouched.
+
+    Args:
+        centers: 1D array of the (increasing, equally spaced) scan points along `axis`.
+        z: Chi2 values at the scan points, with `len(centers)` entries along `axis`.
+        lo: Lower limit of the scan range along `axis`.
+        hi: Upper limit of the scan range along `axis`.
+        axis: Axis of `z` that corresponds to `centers`.
+        zmin: Lower bound for the extrapolated values (the global chi2 minimum).
+        zfail: Values at or above this threshold flag scan points that did not converge.
+
+    Returns:
+        The inputs (centers, z), with up to one extra point prepended and/or appended along `axis`.
+    """
+    if len(centers) == 0:
+        return centers, z
+    n = len(centers)  # number of scan points, before adding the edges
+    half_bin = (hi - lo) / (2 * n)
+    tol = 1e-6 * half_bin
+
+    def edge_values(i0: int, i1: int, i2: int) -> np.ndarray:
+        """Values at the new edge point, extrapolated from the outermost point `i0` and its neighbours."""
+        z0 = np.take(z, i0, axis=axis)
+        if n < 2:
+            return z0
+        z1 = np.take(z, i1, axis=axis)
+        zext = np.maximum(z0 + 0.5 * (z0 - z1), zmin)
+        valid = np.isfinite(z0) & np.isfinite(z1) & (z0 < zfail) & (z1 < zfail)
+        # a failed fit below the global minimum would otherwise be clamped to zmin, i.e. become a false best fit
+        valid &= z0 >= zmin - NEGATIVE_DCHI2_TOL
+        if n > 2:
+            # towards a minimum, the steps of a smooth profile get smaller (with a tolerance of 1 unit of chi2)
+            z2 = np.take(z, i2, axis=axis)
+            valid &= ~(z1 - z0 > 2 * np.abs(z2 - z1) + 1)
+        return np.where(valid, zext, z0)
+
+    # compute both edges from the original grid, before adding either of them
+    new_centers, new_z = [centers], [z]
+    if abs(centers[0] - lo - half_bin) < tol:
+        new_centers.insert(0, [lo])
+        new_z.insert(0, np.expand_dims(edge_values(0, 1, 2), axis))
+    if abs(hi - centers[-1] - half_bin) < tol:
+        new_centers.append([hi])
+        new_z.append(np.expand_dims(edge_values(n - 1, n - 2, n - 3), axis))
+
+    return np.concatenate(new_centers), np.concatenate(new_z, axis=axis)
 
 
 def eval1DPoint(res, x):
@@ -123,7 +302,19 @@ def eval1DPoint(res, x):
     return f(x)
 
 
-def read_gc_scan(scanfile, parfile, pars):
+def read_gc_scan(scanfile, parfile, pars, despike=False):
+    """Read a 1D or 2D Prob scan and its best-fit point.
+
+    Args:
+        scanfile (str): Path to the scanner ROOT file.
+        parfile (str): Path to the parameter file with the best fit.
+        pars (list[str]): Names of the one or two scanned parameters.
+        despike (bool): Whether to replace isolated outlying bins of 2D scans by the median of their neighbours (see
+            `_despike`). It has no effect on 1D scans.
+
+    Returns:
+        See `read1dscan` and `read2dscan`.
+    """
     if not os.path.exists(scanfile):
         raise RuntimeError("No such file", scanfile)
     if not os.path.exists(parfile):
@@ -159,18 +350,17 @@ def read_gc_scan(scanfile, parfile, pars):
     tf = r.TFile.Open(scanfile)
     h = tf.Get("hChi2min")
     if not h:
+        tf.Close()
         raise RuntimeError("No 'hChi2min' found in", scanfile)
     # Detach from file so it survives tf.Close() (avoids a cppyy dealloc crash)
     h.SetDirectory(0)
 
-    if h is None:
-        raise RuntimeError("No 'hChi2min' found in", scanfile)
-
     if h.InheritsFrom("TH2") and len(pars) == 2:
-        res = read2dscan(h, bf, minnll)
+        res = read2dscan(h, bf, minnll, despike=despike)
     elif h.InheritsFrom("TH1"):
         res = read1dscan(h, bf, minnll)
     else:
+        tf.Close()
         raise RuntimeError("hchi2min does not appear to be a TH1 or TH2")
 
     tf.Close()
@@ -178,23 +368,22 @@ def read_gc_scan(scanfile, parfile, pars):
     return res
 
 
-def read_external_scan(rootfile, scanvar1=None, scanvar2=None):
-    """
-    Read an external scan from a ROOT file containing hCL histogram
+def read_external_scan(
+    rootfile: str, scanvar1: str | None = None, scanvar2: str | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, list[float] | None]:
+    """Read an external scan from a ROOT file containing hCL histogram.
 
-    Parameters
-    ----------
-    rootfile : str
-        Path to the ROOT file
-    scanvar1 : str, optional
-        Name of x-axis variable (for axis labels)
-    scanvar2 : str, optional
-        Name of y-axis variable (for axis labels)
+    Args:
+        rootfile: Path to the ROOT file.
+        scanvar1: Name of x-axis variable (for axis labels).
+        scanvar2: Name of y-axis variable (for axis labels).
 
-    Returns
-    -------
-    tuple
-        (x, y, z, bf) where bf is [bfx] for 1D or [bfx, bfy] for 2D
+    Returns:
+        A tuple (x, y, z, bf), where bf is [bfx] for 1D or [bfx, bfy] for 2D (None if not found in the file). For 1D
+        scans x are the scan points, y the p-values and z is None; for 2D scans x and y are the meshgrid of the scan
+        points and z the chi2 (2 degrees of freedom) equivalent to the p-values. In both cases the bin centres are
+        extended to the limits of the scan range (see `_extend_grid_to_edges`), extrapolating in chi2 rather than
+        p-value space.
     """
     if not os.path.exists(rootfile):
         raise FileNotFoundError(f"Cannot find external scan file {rootfile}")
@@ -254,18 +443,39 @@ def read_external_scan(rootfile, scanvar1=None, scanvar2=None):
             ]
         )
 
-        # Convert to meshgrid format
-        x, y = np.meshgrid(xcenters, ycenters)
         z = entries.reshape((hCL.GetNbinsX(), hCL.GetNbinsY())).T
 
         # Convert p-value to chi2 for contour plotting
         z = chi2.isf(z, 2)  # inverse survival function
+
+        # extend the scan points (at the bin centres) to the limits of the scan range
+        xaxis, yaxis = hCL.GetXaxis(), hCL.GetYaxis()
+        xcenters, z = _extend_grid_to_edges(
+            xcenters, z, xaxis.GetXmin(), xaxis.GetXmax(), 1, 0.0
+        )
+        ycenters, z = _extend_grid_to_edges(
+            ycenters, z, yaxis.GetXmin(), yaxis.GetXmax(), 0, 0.0
+        )
+
+        # Convert to meshgrid format
+        x, y = np.meshgrid(xcenters, ycenters)
 
     elif hCL.InheritsFrom("TH1"):
         # 1D case
         x = np.array([hCL.GetBinCenter(b) for b in range(1, hCL.GetNbinsX() + 1)])
         y = np.array([hCL.GetBinContent(b) for b in range(1, hCL.GetNbinsX() + 1)])
         z = None
+
+        # extend the scan points (at the bin centres) to the limits of the scan range, extrapolating in chi2 space
+        x, y = _extend_grid_to_edges(
+            x,
+            chi2.isf(y, 1),
+            hCL.GetXaxis().GetXmin(),
+            hCL.GetXaxis().GetXmax(),
+            0,
+            0.0,
+        )
+        y = chi2.sf(y, 1)
     else:
         raise RuntimeError("hCL is not a TH1 or TH2")
 
@@ -315,14 +525,27 @@ def getfnames(prefix, xpar, ypar=None):
     return fname, bfname
 
 
-def print_cl(prefix, xpar, ypar=None, prob=True):
+def print_cl(
+    prefix: str, xpar: str, ypar: str | None = None, prob: bool = True
+) -> None:
+    """Print the CL for the given scan prefix and parameter.
+
+    The CL interval file is `plots/cl/clintervals_<combinername>_<xpar>_<method>.py`.
+
+    Args:
+        prefix: `<run-basename>_scanner_<combinername>`
+    """
     if ypar is not None:
+        return
+
+    # custom prefixes do not allow to deduce the name of the CL interval file
+    if "scanner" not in prefix:
         return
 
     pref = prefix.split("scanner")[1]
     suff = "Prob" if prob else "Plugin"
     fname = f"plots/cl/clintervals{pref}_{xpar}_{suff}.py"
-    if not os.path.exists(fname):
+    if not Path(fname).exists():
         return
 
     try:
@@ -484,68 +707,35 @@ lhcb_ls = {
 
 
 def get_lopts(nscans, lopts, dim=1):
-    if dim == 1:
-        defs = def_lopts_1d
-    else:
-        defs = def_lopts_2d
-
-    ret = [None for i in range(max(nscans, len(lopts)))]
-    for i in range(nscans):
-        if i < len(lopts):
-            ret[i] = lopts[i]
-        elif i < len(defs):
-            ret[i] = defs[i]
+    defs = def_lopts_1d if dim == 1 else def_lopts_2d
+    ret = list(lopts)
+    for i in range(len(lopts), nscans):
+        if i < len(defs):
+            ret.append(defs[i])
         else:
             raise RuntimeError(f"Can't find a default lopt for iscanner = {i}")
-
-    # Additional options for e.g. lines, markers
-    for i in range(nscans, len(lopts)):
-        ret[i] = lopts[i]
-
     return ret
 
 
 def get_fopts(nscans, fopts, dim=1):
-    if dim == 1:
-        defs = def_fopts_1d
-    else:
-        defs = def_fopts_2d
-
-    ret = [None for i in range(max(nscans, len(fopts)))]
-    for i in range(nscans):
-        if i < len(fopts):
-            ret[i] = fopts[i]
-        elif i < len(defs):
-            ret[i] = defs[i]
+    defs = def_fopts_1d if dim == 1 else def_fopts_2d
+    ret = list(fopts)
+    for i in range(len(fopts), nscans):
+        if i < len(defs):
+            ret.append(defs[i])
         else:
             raise RuntimeError(f"Can't find a default fopt for iscanner = {i}")
-
-    # Additional options for e.g. lines, markers
-    for i in range(nscans, len(fopts)):
-        ret[i] = fopts[i]
-
     return ret
 
 
 def get_mopts(nscans, mopts, dim=1):
-    if dim == 1:
-        defs = def_mopts_1d
-    else:
-        defs = def_mopts_2d
-
-    ret = [None for i in range(max(nscans, len(mopts)))]
-    for i in range(nscans):
-        if i < len(mopts):
-            ret[i] = mopts[i]
-        elif i < len(defs):
-            ret[i] = defs[i]
+    defs = def_mopts_1d if dim == 1 else def_mopts_2d
+    ret = list(mopts)
+    for i in range(len(mopts), nscans):
+        if i < len(defs):
+            ret.append(defs[i])
         else:
-            raise RuntimeError(f"Can't find a default fopt for iscanner = {i}")
-
-    # Additional options for e.g. lines, markers
-    for i in range(nscans, len(mopts)):
-        ret[i] = mopts[i]
-
+            raise RuntimeError(f"Can't find a default mopt for iscanner = {i}")
     return ret
 
 
@@ -784,6 +974,8 @@ def plot2d(
 
     # do the fills first
     for i, (x, y, z) in enumerate(scanpoints):
+        # clip numerical noise around the minimum, otherwise it would punch a hole at the best-fit point
+        z[(z < 0) & (z >= -NEGATIVE_DCHI2_TOL)] = 0.0
         # workaround to avoid that contours are drawn for points where the scanner failed to converge
         if np.any(z < 0):
             print(
@@ -810,17 +1002,9 @@ def plot2d(
     leg_labels = []
     if legtitles:
         for i, ltitle in enumerate(legtitles):
-            lopt_original = dict(**lopts[i])
             lopt = dict(**lopts[i])
             fopt = dict(**fopts[i])
             mopt = dict(**mopts[i])
-            if "c" in lopt.keys():
-                lopt["ec"] = lopt.pop("c")
-            if "color" in lopt.keys():
-                lopt["ec"] = lopt.pop("color")
-            if "colors" in lopt.keys():
-                c = lopt.pop("colors")
-                lopt["ec"] = c[0]
             if "linewidths" in lopt.keys():
                 lw = lopt.pop("linewidths")
                 if lw is not None:
@@ -829,6 +1013,17 @@ def plot2d(
                 ls = lopt.pop("linestyles")
                 if ls is not None:
                     lopt["linestyle"] = ls[0]
+            lopt_for_line = copy.copy(lopt)
+            if "colors" in lopt_for_line.keys():
+                c = lopt_for_line.pop("colors")
+                lopt_for_line["color"] = c[0]
+            if "c" in lopt.keys():
+                lopt["ec"] = lopt.pop("c")
+            if "color" in lopt.keys():
+                lopt["ec"] = lopt.pop("color")
+            if "colors" in lopt.keys():
+                c = lopt.pop("colors")
+                lopt["ec"] = c[0]
             if "c" in fopt.keys():
                 fopt["fc"] = fopt.pop("c")
             if "color" in fopt.keys():
@@ -839,18 +1034,14 @@ def plot2d(
 
             if ltitle is not None:
                 leg_labels.append(ltitle)
-                if fopt == {}:
-                    if mopt == {}:
-                        leg_handle = Line2D([0], [0], **lopt_original)
-                    else:
-                        leg_handle = Line2D([0], [0], lw=0, **mopt)
-                else:
-                    leg_opts = {**lopt, **fopt}
-                    leg_handle = (
-                        (patches.Patch(**leg_opts), Line2D([0], [0], lw=0, **mopt))
-                        if mopt
-                        else patches.Patch(**leg_opts)
-                    )
+                leg_opts = {**lopt, **fopt}
+                leg_handle = ()
+                if fopt:
+                    leg_handle += (patches.Patch(**leg_opts),)
+                elif lopt_for_line:
+                    leg_handle += (Line2D([0], [0], **lopt_for_line),)
+                if mopt:
+                    leg_handle += (Line2D([0], [0], lw=0, **mopt),)
                 leg_handles.append(leg_handle)
 
         # if 'prop' not in legopts:
@@ -858,10 +1049,10 @@ def plot2d(
         ax.legend(leg_handles, leg_labels, **legopts)
 
     # style
+    if isinstance(labelpad, (int, float)):
+        labelpad = (labelpad, labelpad)
     if title[0]:
-        ax.set_xlabel(
-            title[0], labelpad=labelpad if isinstance(labelpad, int) else labelpad[0]
-        )
+        ax.set_xlabel(title[0], labelpad=labelpad[0])
     if title[1]:
         ax.set_ylabel(title[1], labelpad=labelpad[1])
 
@@ -886,44 +1077,60 @@ def plot2d(
         save_figure(fig, Path(save))
 
 
-def lhcb_logo(pos=[0.02, 0.88], prelim=False, date=None, ax=None):
+def text_logo(
+    pos: tuple[float, float],
+    lines: list[tuple[str, float]],
+    *,
+    ax: matplotlib.axes.Axes | None = None,
+    box_alignment: tuple[float, float] = (0, 1),
+    align: Literal["left", "center", "right"] = "left",
+) -> None:
+    """Add a text logo at the specified position with given lines and font sizes.
+
+    Args:
+        pos: (x, y) position of the logo in axis coordinates (each in the interval [0, 1]).
+        lines: List of (text, font size) pairs for each line.
+        ax: Matplotlib Axes object to draw the logo on. Defaults to the current axes.
+        box_alignment: Alignment of the text box relative to the position.
+        align: Horizontal alignment of the lines within the text box.
+    """
     ax = ax or plt.gca()
-    props = dict(fc="none", ec="none", boxstyle="square,pad=0.1")
     font = {"family": "Times New Roman", "weight": 400}
-    ax.text(
-        *pos,
-        "LHCb",
-        transform=ax.transAxes,
-        size=28,
-        ha="left",
-        bbox=props,
-        fontdict=font,
-        usetex=False,
+    props = dict(fc="none", ec="none", boxstyle="square,pad=0.1")
+
+    children = [
+        TextArea(
+            text,
+            textprops=dict(
+                fontsize=fontsize, usetex=plt.rcParams["text.usetex"], **font
+            ),
+        )
+        for text, fontsize in lines
+    ]
+    box = VPacker(children=children, align=align, sep=1)
+    ab = AnnotationBbox(
+        box,
+        pos,
+        xycoords="axes fraction",
+        box_alignment=box_alignment,
+        frameon=True,
+        bboxprops=props,
     )
-    if prelim:
-        ax.text(
-            pos[0],
-            pos[1] - 0.05,
-            "Preliminary",
-            transform=ax.transAxes,
-            size=14.7,
-            ha="left",
-            bbox=props,
-            fontdict=font,
-            usetex=False,
-        )
-    if date is not None:
-        ax.text(
-            pos[0],
-            pos[1] - 0.10,
-            date,
-            transform=ax.transAxes,
-            size=12.2,
-            ha="left",
-            bbox=props,
-            fontdict=font,
-            usetex=False,
-        )
+    ax.add_artist(ab)
+
+
+def lhcb_logo(
+    pos: tuple[float, float] = (0.02, 0.88),
+    prelim: bool = False,
+    date: str = "",
+    ax: matplotlib.axes.Axes | None = None,
+) -> None:
+    lines = (
+        [("LHCb", 28)]
+        + ([("Preliminary", 14.7)] if prelim else [])
+        + ([(date, 12.2)] if date else [])
+    )
+    text_logo(pos, lines, ax=ax)
 
 
 def hflav_logo(subtitle, pos=[0.02, 0.98], ax=None, scale=1):
@@ -1002,42 +1209,58 @@ def hflav_logo(subtitle, pos=[0.02, 0.98], ax=None, scale=1):
     )
 
 
-def corr_plot(df, savef=None, names=None):
-    # symmetrise
+def corr_plot(
+    df: "pd.DataFrame",
+    savef: str | None = None,
+    names: Sequence[str] | Literal["columns"] | None = None,
+    scale: float | None = None,
+) -> None:
+    """Draw a correlation matrix as an annotated colour map.
+
+    Only the upper triangle of `df` is read, and is mirrored onto the lower one. Cells with |rho| < 0.01 or NaN are left
+    unannotated.
+
+    Args:
+        df: Square correlation matrix.
+        savef: Output file name. A `.pdf` is also saved as `.png` and `.ps`. If None, the figure is not saved.
+        names: Axis tick labels, in the order of the rows/columns of `df`; `"columns"` takes them from `df.columns`.
+            The unit suffixes `\\,[^\\circ]` and `\\, [\\%]` are stripped. Required if `scale` is None.
+        scale: Linear size of the canvas relative to the default matplotlib figure size (6.4 x 4.8 in).
+            If None, it grows with the number of parameters as `max(len(names) / 12, 1)`.
+    """
     if names == "columns":
         names = df.columns.values
 
     # copy: pandas >= 3.0 views are read-only
     corr = df.to_numpy(dtype=float, copy=True)
 
+    # symmetrise
     for (j, i), value in np.ndenumerate(corr):
         if j > i:
             corr[j, i] = corr[i, j]
 
-    scale = len(names) / 12
+    # never shrink below the default canvas: the fonts scale with it and would become too small to read
+    if scale is None:
+        scale = max(len(names) / 12, 1)
     fig, ax = plt.subplots(figsize=(scale * 6.4, scale * 4.8))
-    im = ax.imshow(
-        corr,
-        cmap="coolwarm",
-        interpolation="none",
-        aspect="auto",
-        vmin=-1,
-        vmax=1,
-        rasterized=True,
+    # vector cells rather than an image: the pgf backend (used with usetex) stores every image with an alpha channel,
+    # which PostScript cannot express, so pdftops would turn the whole EPS page into a bitmap. NaN cells
+    # (non-floating parameters) are left empty, showing the white background
+    edges = np.arange(corr.shape[0] + 1) - 0.5
+    im = ax.pcolormesh(
+        edges, edges, np.ma.masked_invalid(corr), cmap="coolwarm", vmin=-1, vmax=1
     )
+    ax.set_xlim(edges[0], edges[-1])
+    ax.set_ylim(edges[-1], edges[0])  # first parameter at the top, as with imshow
     cb = fig.colorbar(
         im,
         ax=ax,
-        format=lambda x, pos: f"${x:+3.1f}$",
+        format="${x:+3.1f}$",
         pad=0.03 / scale,
         aspect=15 * scale,
     )
-    font_size = rcParams["font.size"] * scale
-    cb.set_label("Correlation", size=font_size)
-
-    for (j, i), value in np.ndenumerate(corr):
-        if not np.isnan(value) and abs(value) >= 0.01:
-            ax.text(i, j, f"${value:+4.2f}$", ha="center", va="center", fontsize=8)
+    # the colour bar would be rasterised as an image as well
+    cb.solids.set_rasterized(False)
 
     if names is not None:
         labels = [
@@ -1050,6 +1273,44 @@ def corr_plot(df, savef=None, names=None):
         ax.tick_params(axis="x", labelrotation=45)
         ax.tick_params(direction="out")
         ax.minorticks_off()
+
+    # tick labels grow with the canvas, so they keep the size relative to the plot that the style gives them
+    def points(size):
+        return FontProperties(size=size).get_size_in_points()
+
+    tick_size = points(rcParams["xtick.labelsize"]) * scale
+    ax.tick_params(labelsize=tick_size)
+    # not fig.canvas.draw() and get_renderer(), which not all backends provide (e.g. pdf and svg)
+    fig.draw_without_rendering()
+    # ... but well within a cell height, or neighbouring y labels would overlap and squeeze the matrix
+    max_tick_size = 0.6 * ax.get_window_extent().height / corr.shape[0] * 72 / fig.dpi
+    tick_size = min(tick_size, max_tick_size)
+    ax.tick_params(labelsize=tick_size)
+    cb.ax.tick_params(labelsize=tick_size)
+    title_ratio = points(rcParams["axes.labelsize"]) / points(
+        rcParams["xtick.labelsize"]
+    )
+    cb.set_label("Correlation", size=tick_size * title_ratio)
+    fig.draw_without_rendering()
+
+    # size the annotations to fill the cells: measure the widest label at a reference size on the final layout
+    # (after the tick labels and colour bar have taken their space), then rescale it to the cell size
+    ref_size = 10
+    probe = ax.text(0, 0, "$-0.00$", fontsize=ref_size, ha="center", va="center")
+    text_bb = probe.get_window_extent()
+    probe.remove()
+    ax_bb = ax.get_window_extent()
+    cell_w, cell_h = ax_bb.width / corr.shape[1], ax_bb.height / corr.shape[0]
+    # leave a margin of ~25% horizontally and ~40% vertically
+    annot_size = ref_size * min(
+        0.75 * cell_w / text_bb.width, 0.6 * cell_h / text_bb.height
+    )
+
+    for (j, i), value in np.ndenumerate(corr):
+        if not np.isnan(value) and abs(value) >= 0.01:
+            ax.text(
+                i, j, f"${value:+.2f}$", ha="center", va="center", fontsize=annot_size
+            )
 
     if savef is not None:
         savef = Path(savef)

@@ -26,6 +26,9 @@ and this project adheres to
   (`gc_core.pyfitres`), and `gc_core.utils.load_gc_core_lib()`.
 * Python (`gc_core.mpl_tools`): `read_external_scan`, option `labelpad` of
   `plot2d`, and extra lines and markers in the legends.
+* Python (`gc_core.mpl_tools`): `text_logo` (generic multi-line logo).
+* Python (`gc_core.mpl_tools`): option `despike` of `read_gc_scan` (off by default), to replace isolated outlying bins
+  of 2D scans, e.g. failed fits, by the median of their neighbours.
 
 ### Changed
 * ROOT 6.38 and Python 3.10 or newer are required. Freetype is no longer needed.
@@ -36,6 +39,12 @@ and this project adheres to
 * Setting constant a parameter that is not in the workspace is a warning (was an
   error).
 * `Utils::makeTheoryVar` removes repeated spaces from the formula.
+* Python: `lhcb_logo` is built on `text_logo`; `pos` is now the top-left corner of the logo (was the baseline of
+  "LHCb"), and the font follows `text.usetex`.
+* Python: `corr_plot` draws vector cells (no rasterised EPS), scales fonts and annotations to the cells, leaves NaN
+  cells empty, and takes an optional `scale`.
+* Python: `df_corr_to_latex` writes a siunitx `tabular` directly and no longer returns the dataframe, and writes
+  undefined (NaN) correlations as `n/a`.
 * Removed stateless classes `ColorBuilder`, `FitResultDump` and `TGraphTools`
 * Moved `float` -> `double` for all variables except for the ones stored in
   `TTree`s and the ones that are `float` in ROOT (`Minuit` internally uses
@@ -57,3 +66,10 @@ and this project adheres to
   different numbers of bins in x and y.
 * Python: `corr_plot` failed with pandas >= 3.0, where `DataFrame.values` can be
   read-only. It no longer modifies the input data frame.
+* Python: the curves and contours of the scans reach the limits of the scan range, instead of stopping half a bin
+  before them.
+* Python: numerical noise around the minimum no longer makes a hole in the 2D contours at the best-fit point. The FCN
+  is written at full precision to the parameter files.
+* Python: `read_minimum` reads fit results with parameters held constant.
+* Python: best-fit points outside the range of a 1D scan, or at its upper limit, no longer draw a straight line across
+  the plot.
