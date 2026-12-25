@@ -84,6 +84,20 @@ def print_interval(fname, nsigma=1, floatfmt=[]):
     )
 
 
+def _insert_best_fit(
+    x: np.ndarray, y: np.ndarray, bf: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Insert the best-fit point, with p-value 1, in the curve of a 1D scan.
+
+    The curve is returned unchanged if the best fit lies outside the scanned range, since joining it to the scan points
+    would draw a straight line across the plot.
+    """
+    if not x[0] <= bf <= x[-1]:
+        return x, y
+    index = np.searchsorted(x, bf)
+    return np.insert(x, index, bf), np.insert(y, index, 1.0)
+
+
 def read1dscan(
     h: r.TH1, bf: list[float], minnll: float
 ) -> tuple[np.ndarray, np.ndarray, None, list[float]]:
@@ -97,7 +111,7 @@ def read1dscan(
     Returns:
         A tuple (x, y, None, bf), where x are the scan points and y the corresponding p-values. The scan points are the
         bin centres, extended to the limits of the scan range (see `_extend_grid_to_edges`), with the best-fit point
-        inserted at p = 1.
+        inserted at p = 1 if it lies inside the scan range.
     """
     assert len(bf) == 1
 
@@ -116,9 +130,7 @@ def read1dscan(
 
     # insert the best fit
     assert len(x) == len(y)
-    index = np.argmax(x > bf)
-    x = np.insert(x, index, bf)
-    y = np.insert(y, index, 1.0)
+    x, y = _insert_best_fit(x, y, bf[0])
 
     return x, y, None, bf
 

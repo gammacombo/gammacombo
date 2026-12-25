@@ -68,3 +68,5 @@ and this project adheres to
 * Python: numerical noise around the minimum no longer makes a hole in the 2D contours at the best-fit point. The FCN
   is written at full precision to the parameter files.
 * Python: `read_minimum` reads fit results with parameters held constant.
+* Python: best-fit points outside the range of a 1D scan, or at its upper limit, no longer draw a straight line across
+  the plot.
